@@ -1,6 +1,6 @@
 name: FrameGuard
-version: 1.3
-api-version: 1.15
+version: '${version}'
+api-version: '1.21.11'
 description: FrameGuard plugin
 author: kubotan
 website: https://www.gorogoro.space/
