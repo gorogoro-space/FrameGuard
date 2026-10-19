@@ -1,7 +1,5 @@
 package space.gorogoro.frameguard;
 
-import java.util.logging.Level;
-
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.block.Block;
@@ -20,10 +18,14 @@ import org.bukkit.event.block.BlockPistonExtendEvent;
 import org.bukkit.event.block.BlockPistonRetractEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.EntityRemoveEvent;
 import org.bukkit.event.hanging.HangingBreakByEntityEvent;
 import org.bukkit.event.hanging.HangingBreakEvent;
 import org.bukkit.event.hanging.HangingPlaceEvent;
+import org.bukkit.event.player.PlayerCommandPreprocessEvent;
 import org.bukkit.event.player.PlayerInteractEntityEvent;
+import org.bukkit.event.server.RemoteServerCommandEvent;
+import org.bukkit.event.server.ServerCommandEvent;
 import org.bukkit.inventory.ItemStack;
 
 /*
@@ -86,17 +88,13 @@ public class FrameGuardListener implements Listener{
     }
     
     Block block = event.getBlock();
-    if(!FrameGuardUtility.isContinue(block)){
-      return;
-    }
-    
-    if(frameguard.getFgDatabase().isLocked(block.getLocation())){
-      frameguard.getLogger().log(Level.INFO, frameguard.getConfig().getString("message-block-is-locked"));
+    Location loc = block.getLocation();
+    if(frameguard.getFgDatabase().isLocked(loc) || frameguard.getFgDatabase().isAttached(loc)){
       event.setCancelled(true);
       return;
     }
   }
-  
+
   /**
    * On block fade
    * @param BlockFadeEvent BlockFadeEvent
@@ -108,11 +106,8 @@ public class FrameGuardListener implements Listener{
     }
     
     Block block = event.getBlock();
-    if(!FrameGuardUtility.isContinue(block)){
-      return;
-    }
-    
-    if(frameguard.getFgDatabase().isLocked(block.getLocation())){
+    Location loc = block.getLocation();
+    if(frameguard.getFgDatabase().isLocked(loc) || frameguard.getFgDatabase().isAttached(loc)){
       event.setCancelled(true);
       return;
     }
@@ -135,24 +130,37 @@ public class FrameGuardListener implements Listener{
         return;
     }
     for ( Block block : event.getBlocks() ) {
-        // Confirm lock of moving block
-        for ( BlockFace blockFace : new BlockFace[]{BlockFace.NORTH, BlockFace.EAST, BlockFace.SOUTH, BlockFace.WEST} ) {
-          if(frameguard.getFgDatabase().isLocked(block.getRelative(blockFace).getLocation())){
-            event.setCancelled(true);
-            return;
-          }
-        }
-        
-        // Confirm the lock of the move destination
-        Block attachedBlock = FrameGuardUtility.getAttachedBlockByBlock(block);
-        if(attachedBlock != null){
-          Location attachedBlockLoc = attachedBlock.getLocation();
-          if(frameguard.getFgDatabase().isLocked(attachedBlockLoc)){
-            event.setCancelled(true);
-            return;
-          }
-        }
+      if(isMovingLockedBlock(block, event.getDirection())){
+        event.setCancelled(true);
+        return;
+      }
     }
+  }
+
+  /**
+   * Determine whether the block moved by the piston touches the lock.
+   * @param Block Moving block
+   * @param BlockFace Direction of the piston
+   * @return boolean true:Touches the lock false:No lock
+   */
+  private boolean isMovingLockedBlock(Block block, BlockFace direction) {
+    FrameGuardDatabase db = frameguard.getFgDatabase();
+    // ロックした額縁の位置か、取り付け先(上下を含む 6 方向)か
+    Location loc = block.getLocation();
+    if(db.isLocked(loc) || db.isAttached(loc)){
+      return true;
+    }
+    // 移動先(伸びと縮みで向きの扱いが違うので両側を見る)
+    if(db.isLocked(block.getRelative(direction).getLocation()) || db.isLocked(block.getRelative(direction.getOppositeFace()).getLocation())){
+      return true;
+    }
+    // Confirm lock of moving block
+    for ( BlockFace blockFace : new BlockFace[]{BlockFace.NORTH, BlockFace.EAST, BlockFace.SOUTH, BlockFace.WEST} ) {
+      if(db.isLocked(block.getRelative(blockFace).getLocation())){
+        return true;
+      }
+    }
+    return false;
   }
   
   /**
@@ -165,6 +173,14 @@ public class FrameGuardListener implements Listener{
       frameguard.getLogger().info("Called: onBlockPistonRetract");
     }
     
+    // 粘着ピストンで引かれるブロック(スライムブロックでつながったものを含む)
+    for ( Block moving : event.getBlocks() ) {
+      if(isMovingLockedBlock(moving, event.getDirection())){
+        event.setCancelled(true);
+        return;
+      }
+    }
+
     Block block = event.getBlock().getRelative(event.getDirection());
     if ( block == null || block.isEmpty() || block.isLiquid() ) {
       return;
@@ -188,12 +204,7 @@ public class FrameGuardListener implements Listener{
     }
     
     Block block = event.getBlock();
-    if(!FrameGuardUtility.isContinue(block)){
-      return;
-    }
-    
     if(frameguard.getFgDatabase().isLocked(block.getLocation())){
-      frameguard.getLogger().log(Level.INFO, frameguard.getConfig().getString("message-block-is-locked"));
       event.setCancelled(true);
       return;
     }
@@ -248,6 +259,43 @@ public class FrameGuardListener implements Listener{
     }
   }
   
+  /**
+   * On entity remove
+   * @param EntityRemoveEvent EntityRemoveEvent
+   */
+  @EventHandler(priority=EventPriority.MONITOR)
+  public void onEntityRemove(EntityRemoveEvent event) {
+    if(DEBUG) {
+      frameguard.getLogger().info("Called: onEntityRemove");
+    }
+
+    Entity entity = event.getEntity();
+    if(!FrameGuardUtility.isContinue(entity)){
+      return;
+    }
+
+    // Keep the lock when the chunk is only unloaded
+    if(event.getCause() == EntityRemoveEvent.Cause.UNLOAD){
+      return;
+    }
+
+    // Remove the lock left behind when the wall hanging disappeared
+    Hanging hanging = (Hanging)entity;
+    if(!frameguard.getFgDatabase().isLocked(hanging.getLocation())){
+      return;
+    }
+    // 同じ位置・同じ向きの額縁がまだ残っていれば(重複したエンティティの削除など)、ロックを残す
+    if(FrameGuardUtility.hasSameHanging(hanging)){
+      return;
+    }
+    if(frameguard.getFgDatabase().removeLockDataByRemovedHanging(hanging)){
+      Location loc = hanging.getLocation();
+      frameguard.getLogger().info("Removed the lock because the wall hanging disappeared: "
+        + loc.getWorld().getName() + " " + loc.getBlockX() + " " + loc.getBlockY() + " " + loc.getBlockZ()
+        + " (" + entity.getType().name() + ", cause: " + event.getCause().name() + ")");
+    }
+  }
+
   /**
    * On hanging break
    * @param HangingBreakEvent HangingBreakEvent

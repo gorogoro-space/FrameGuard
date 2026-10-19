@@ -7,16 +7,11 @@ import java.util.logging.Level;
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.Location;
-import org.bukkit.Material;
 import org.bukkit.block.Block;
-import org.bukkit.block.BlockFace;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
-import org.bukkit.entity.GlowItemFrame;
 import org.bukkit.entity.Hanging;
-import org.bukkit.entity.ItemFrame;
-import org.bukkit.entity.Painting;
 import org.bukkit.entity.Player;
 
 /*
@@ -68,32 +63,6 @@ public class FrameGuardUtility {
       return true;
     }else if ( entity.getType() == EntityType.PAINTING ) {
       return true;
-    }
-    return false;
-  }
-  
-  /**
-   * Determine whether processing can be continued.
-   * @param Block Block
-   * @return boolean true:Continue false:Stop
-   */
-  public static boolean isContinue(Block block) {
-    if ( block != null && !block.isEmpty() && !block.isLiquid() ) {
-      for (BlockFace blockface : new BlockFace[] {
-          BlockFace.NORTH,
-          BlockFace.SOUTH,
-          BlockFace.EAST,
-          BlockFace.WEST,
-      }) {
-        Block relative = block.getRelative(blockface);
-        if (relative.getType() == Material.ITEM_FRAME) {
-          return true;
-        } else if (relative.getType() == Material.GLOW_ITEM_FRAME) {
-          return true;
-        } else if (relative.getType() == Material.PAINTING) {
-          return true;
-        }
-      }
     }
     return false;
   }
@@ -151,98 +120,24 @@ public class FrameGuardUtility {
   }
   
   /**
-   * Get attached block by block
-   * @param Block Break block
-   * @return Block Attached block
+   * Determine whether another wall hanging remains at the same block and facing.
+   * @param Hanging Removed hanging
+   * @return boolean true:Remains false:None
    */
-  public static Block getAttachedBlockByBlock(Block breakBlock){
-    if ( breakBlock != null && !breakBlock.isEmpty() && !breakBlock.isLiquid() ) {
-      // Calculate the position of the wall hanging block
-      for (BlockFace blockface : new BlockFace[] {
-          BlockFace.NORTH,
-          BlockFace.SOUTH,
-          BlockFace.EAST,
-          BlockFace.WEST,
-      }) {
-        Block faceBlock = breakBlock.getRelative(blockface);
-        Location faceLoc = faceBlock.getLocation();
-        ItemFrame im = getItemFrame(faceLoc);
-        // When there was a painting sticking to a broken block
-        if (im != null) {
-          // When the direction in which the painting sticks and the direction in which it was broken coincided
-          if(im.getFacing().name().equals(blockface.name())){
-            return faceBlock;
-          }
-        }
+  public static boolean hasSameHanging(Hanging hanging) {
+    Location loc = hanging.getLocation();
+    for (Entity e : loc.getChunk().getEntities()){
+      // 重複した UUID のこともあるので、エンティティ ID で自分を除く
+      if (e.getEntityId() == hanging.getEntityId() || e.isDead() || !isContinue(e)) {
+        continue;
+      }
+      Location eLoc = e.getLocation();
+      if (eLoc.getBlockX() == loc.getBlockX() && eLoc.getBlockY() == loc.getBlockY() && eLoc.getBlockZ() == loc.getBlockZ()
+          && ((Hanging) e).getFacing() == hanging.getFacing()) {
+        return true;
+      }
+    }
+    return false;
+  }
 
-        GlowItemFrame gim = getGlowItemFrame(faceLoc);
-        // When there was a painting sticking to a broken block
-        if (gim != null) {
-          // When the direction in which the painting sticks and the direction in which it was broken coincided
-          if(gim.getFacing().name().equals(blockface.name())){
-            return faceBlock;
-          }
-        }
-
-        Painting p = getPainting(faceLoc);
-        // When there was a painting sticking to a broken block
-        if (p != null) {
-          // When the direction in which the painting sticks and the direction in which it was broken coincided
-          if(p.getFacing().name().equals(blockface.name())){
-            return faceBlock;
-          }
-        }
-      }
-    }
-    return null;
-  }
-  
-  /**
-   * Get ItemFrame by location.
-   * @param Location Location
-   * @return ItemFrame ItemFrame
-   */
-  public static ItemFrame getItemFrame(Location loc) {
-    for (Entity e : loc.getChunk().getEntities()){
-      if (e.getType() == EntityType.ITEM_FRAME){
-        if (e.getLocation().getBlock().getLocation().distance(loc) == 0) {
-          return (ItemFrame) e;
-        }
-      }
-    }
-    return null;
-  }
-  
-  /**
-   * Get GlowItemFrame by location.
-   * @param Location Location
-   * @return GlowItemFrame GlowItemFrame
-   */
-  public static GlowItemFrame getGlowItemFrame(Location loc) {
-    for (Entity e : loc.getChunk().getEntities()){
-      if (e.getType() == EntityType.GLOW_ITEM_FRAME){
-        if (e.getLocation().getBlock().getLocation().distance(loc) == 0) {
-          return (GlowItemFrame) e;
-        }
-      }
-    }
-    return null;
-  }
-  
-  /**
-   * Get Painting by location.
-   * @param Location Location
-   * @return Painting Painting
-   */
-  public static Painting getPainting(Location loc) {
-    for (Entity e : loc.getChunk().getEntities()){
-      if (e.getType() == EntityType.PAINTING){
-        if (e.getLocation().getBlock().getLocation().distance(loc) == 0) {
-          return (Painting) e;
-        }
-      }
-    }
-    return null;
-  }
-  
 }

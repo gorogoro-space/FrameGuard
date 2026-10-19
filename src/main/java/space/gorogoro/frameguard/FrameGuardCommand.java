@@ -104,6 +104,8 @@ public class FrameGuardCommand {
    */
   public boolean fgreload(CommandSender sender, String[] args) {
     frameguard.reloadConfig();
+    // DB を直接編集したときなどのために、ロックの一覧も読み直す
+    frameguard.getFgDatabase().reloadLockCache();
     FrameGuardUtility.sendMessage(sender, frameguard.getConfig().getString("message-command-reload"));
     return true;
   }

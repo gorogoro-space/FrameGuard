@@ -7,7 +7,9 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 
 import org.bukkit.Location;
@@ -27,6 +29,39 @@ import org.bukkit.entity.Player;
 public class FrameGuardDatabase {
   private FrameGuard frameguard;
   private Connection con;
+  // 判定のたびに DB を読まないよう、ロックの一覧をメモリに持つ(書き込みは DB と両方に行う)
+  private Map<BlockKey, LockEntry> lockCache = new HashMap<BlockKey, LockEntry>();
+  // 取り付け先のブロックごとのロックの件数
+  private Map<BlockKey, Integer> attachedCache = new HashMap<BlockKey, Integer>();
+
+  /**
+   * Block position key.
+   */
+  private record BlockKey(String world, int x, int y, int z) {
+    static BlockKey of(Location loc) {
+      return new BlockKey(loc.getWorld().getName(), loc.getBlockX(), loc.getBlockY(), loc.getBlockZ());
+    }
+  }
+
+  /**
+   * Lock data kept in memory.
+   */
+  private record LockEntry(String ownerUuid, String ownerName, String blockFace, BlockKey attached, String attachedMaterial) {}
+
+  /**
+   * Create lock data kept in memory.
+   * 同じ文字列を共有してメモリを節約するため、文字列は intern する
+   */
+  private static LockEntry newLockEntry(String ownerUuid, String ownerName, String blockFace, BlockKey attached, String attachedMaterial) {
+    return new LockEntry(intern(ownerUuid), intern(ownerName), intern(blockFace), attached, intern(attachedMaterial));
+  }
+
+  /**
+   * Intern string allowing null.
+   */
+  private static String intern(String str) {
+    return str == null ? null : str.intern();
+  }
 
   /**
    * Constructor of FrameGuardDatabase.
@@ -199,8 +234,73 @@ public class FrameGuardDatabase {
       closeRs(rs);
       closeStmt(stmt);
     }
+    loadLockCache();
   }
-  
+
+  /**
+   * Load all lock data into memory.
+   */
+  private void loadLockCache() {
+    PreparedStatement prepStmt = null;
+    ResultSet rs = null;
+    // 読み込みに失敗したら元に戻せるよう、新しい Map に読み込む
+    Map<BlockKey, LockEntry> oldLockCache = lockCache;
+    Map<BlockKey, Integer> oldAttachedCache = attachedCache;
+    lockCache = new HashMap<BlockKey, LockEntry>();
+    attachedCache = new HashMap<BlockKey, Integer>();
+    try {
+      prepStmt = getCon().prepareStatement("SELECT w.world_name, l.x, l.y, l.z, l.block_face, l.attached_x, l.attached_y, l.attached_z, l.attached_material, u.uuid, u.player_name"
+        + " FROM lockdata l INNER JOIN world w ON l.world_id = w.id LEFT JOIN user u ON l.user_id = u.id");
+      rs = prepStmt.executeQuery();
+      while(rs.next()){
+        String world = rs.getString(1).intern();
+        addLockCache(
+          new BlockKey(world, rs.getInt(2), rs.getInt(3), rs.getInt(4)),
+          newLockEntry(rs.getString(10), rs.getString(11), rs.getString(5), new BlockKey(world, rs.getInt(6), rs.getInt(7), rs.getInt(8)), rs.getString(9))
+        );
+      }
+      frameguard.getLogger().info("Loaded " + lockCache.size() + " locks.");
+    } catch (SQLException e) {
+      FrameGuardUtility.logStackTrace(e);
+      // 読み込み途中のものは捨て、前の一覧で保護を続ける
+      lockCache = oldLockCache;
+      attachedCache = oldAttachedCache;
+      frameguard.getLogger().severe("Failed to load locks. Keeping " + lockCache.size() + " locks in memory.");
+    } finally {
+      closeRs(rs);
+      closePrepStmt(prepStmt);
+    }
+  }
+
+  /**
+   * Reload all lock data into memory.
+   */
+  public void reloadLockCache() {
+    loadLockCache();
+  }
+
+  /**
+   * Add lock data to memory.
+   * @param BlockKey key
+   * @param LockEntry entry
+   */
+  private void addLockCache(BlockKey key, LockEntry entry) {
+    removeLockCache(key);
+    lockCache.put(key, entry);
+    attachedCache.merge(entry.attached(), 1, Integer::sum);
+  }
+
+  /**
+   * Remove lock data from memory.
+   * @param BlockKey key
+   */
+  private void removeLockCache(BlockKey key) {
+    LockEntry entry = lockCache.remove(key);
+    if(entry != null){
+      attachedCache.computeIfPresent(entry.attached(), (k, count) -> count > 1 ? count - 1 : null);
+    }
+  }
+
   /**
    * Get user id by player.
    * @param Player Player
@@ -229,7 +329,12 @@ public class FrameGuardDatabase {
       prepStmt.setString(2, player.getName());
       prepStmt.addBatch();
       prepStmt.executeBatch();
-      rs = prepStmt.getGeneratedKeys();
+      closePrepStmt(prepStmt);
+
+      // 新しいドライバでは executeBatch のあとの getGeneratedKeys が空になるため、追加した行を読み直す
+      prepStmt = getCon().prepareStatement("SELECT id FROM user WHERE uuid=?");
+      prepStmt.setString(1, uuid);
+      rs = prepStmt.executeQuery();
       if (rs.next()) {
         userId = rs.getInt(1);
       }
@@ -243,41 +348,6 @@ public class FrameGuardDatabase {
       closePrepStmt(prepStmt);
     }
     return userId;
-  }
-  
-  /**
-   * Get locked user id by entity.
-   * @param Entity entity
-   * @return Integer User id.
-   */
-  private Integer getLockedUserId(Entity entity){
-    PreparedStatement prepStmt = null;
-    ResultSet rs = null;
-    Integer lockedUserId = null;
-    try {
-      Integer worldId = getWorldId(entity);
-      if(worldId != null) {
-        Location loc = entity.getLocation();
-        prepStmt = getCon().prepareStatement("SELECT user_id FROM lockdata WHERE world_id=? and x=? and y=? and z=?");
-        prepStmt.setInt(1, worldId);
-        prepStmt.setInt(2, loc.getBlockX());
-        prepStmt.setInt(3, loc.getBlockY());
-        prepStmt.setInt(4, loc.getBlockZ());
-        rs = prepStmt.executeQuery();
-        while(rs.next()){
-          lockedUserId = rs.getInt(1);
-        }
-        closeRs(rs);
-        closePrepStmt(prepStmt);
-      }
-      
-    } catch (SQLException e) {
-      FrameGuardUtility.logStackTrace(e);
-    } finally {
-      closeRs(rs);
-      closePrepStmt(prepStmt);
-    }
-    return lockedUserId;
   }
   
   /**
@@ -317,7 +387,12 @@ public class FrameGuardDatabase {
       prepStmt.setString(1, world);
       prepStmt.addBatch();
       prepStmt.executeBatch();
-      rs = prepStmt.getGeneratedKeys();
+      closePrepStmt(prepStmt);
+
+      // 新しいドライバでは executeBatch のあとの getGeneratedKeys が空になるため、追加した行を読み直す
+      prepStmt = getCon().prepareStatement("SELECT id FROM world WHERE world_name=?");
+      prepStmt.setString(1, world);
+      rs = prepStmt.executeQuery();
       if (rs.next()) {
         worldId = rs.getInt(1);
       }
@@ -444,7 +519,9 @@ public class FrameGuardDatabase {
         prepStmt.addBatch();
         prepStmt.executeBatch();
         closePrepStmt(prepStmt);
-        
+        // 表示する名前は起動時と同じく user テーブルの名前にする
+        addLockCache(BlockKey.of(loc), newLockEntry(player.getUniqueId().toString(), getPlayerName(userId), blockFace, BlockKey.of(attachedLoc), attachedMaterial));
+
         FrameGuardUtility.sendMessage(player, frameguard.getConfig().getString("message-locked"));
       }else{
         FrameGuardUtility.sendMessage(player, frameguard.getConfig().getString("message-already-locked"));
@@ -550,14 +627,18 @@ public class FrameGuardDatabase {
         }
         closeRs(rs);
         closePrepStmt(prepStmt);
-        
-        prepStmt = getCon().prepareStatement("DELETE FROM lockdata WHERE id=?");
-        prepStmt.setInt(1, lockDataId);
-        prepStmt.addBatch();
-        prepStmt.executeBatch();
-        closePrepStmt(prepStmt);
-        cleanUpUserMaster(ownerUserId);
-        FrameGuardUtility.sendMessage(player, frameguard.getConfig().getString("message-unlocked"));
+
+        // Do nothing if it is not locked
+        if(lockDataId != null){
+          prepStmt = getCon().prepareStatement("DELETE FROM lockdata WHERE id=?");
+          prepStmt.setInt(1, lockDataId);
+          prepStmt.addBatch();
+          prepStmt.executeBatch();
+          closePrepStmt(prepStmt);
+          removeLockCache(BlockKey.of(entity.getLocation()));
+          cleanUpUserMaster(ownerUserId);
+          FrameGuardUtility.sendMessage(player, frameguard.getConfig().getString("message-unlocked"));
+        }
       } else {
         Integer userId = getUserId(player);
         if( userId != null && worldId != null && isLockedOwner(entity.getLocation(), player)) {
@@ -568,8 +649,12 @@ public class FrameGuardDatabase {
           prepStmt.setInt(4, entity.getLocation().getBlockY());
           prepStmt.setInt(5, entity.getLocation().getBlockZ());
           prepStmt.addBatch();
-          prepStmt.executeBatch();
+          int[] deleted = prepStmt.executeBatch();
           closePrepStmt(prepStmt);
+          // DB から消えたときだけメモリからも消す
+          if(deleted.length > 0 && deleted[0] > 0){
+            removeLockCache(BlockKey.of(entity.getLocation()));
+          }
           cleanUpUserMaster(userId);
           FrameGuardUtility.sendMessage(player, frameguard.getConfig().getString("message-unlocked"));
         }
@@ -586,6 +671,67 @@ public class FrameGuardDatabase {
   }
   
   /**
+   * Remove lock data of the removed hanging.
+   * @param Hanging Hanging
+   * @return boolean true:Removed false:No lock
+   */
+  public boolean removeLockDataByRemovedHanging(Hanging hanging){
+    PreparedStatement prepStmt = null;
+    ResultSet rs = null;
+    try {
+      Location loc = hanging.getLocation();
+      // ロックされていなければ DB を読まずに抜ける
+      LockEntry entry = lockCache.get(BlockKey.of(loc));
+      if(entry == null || !hanging.getFacing().name().equals(entry.blockFace())){
+        return false;
+      }
+
+      Integer worldId = getWorldId(loc);
+      if(worldId == null){
+        return false;
+      }
+
+      // Check the block face so as not to remove the lock of another hanging in the same block
+      prepStmt = getCon().prepareStatement("SELECT id, user_id FROM lockdata WHERE world_id=? AND x=? AND y=? AND z=? AND block_face=?");
+      prepStmt.setInt(1, worldId);
+      prepStmt.setInt(2, loc.getBlockX());
+      prepStmt.setInt(3, loc.getBlockY());
+      prepStmt.setInt(4, loc.getBlockZ());
+      prepStmt.setString(5, hanging.getFacing().name());
+      rs = prepStmt.executeQuery();
+      Integer lockDataId = null;
+      Integer ownerUserId = null;
+      while(rs.next()){
+        lockDataId = rs.getInt(1);
+        ownerUserId = rs.getInt(2);
+      }
+      closeRs(rs);
+      closePrepStmt(prepStmt);
+
+      if(lockDataId == null){
+        return false;
+      }
+
+      prepStmt = getCon().prepareStatement("DELETE FROM lockdata WHERE id=?");
+      prepStmt.setInt(1, lockDataId);
+      prepStmt.addBatch();
+      prepStmt.executeBatch();
+      closePrepStmt(prepStmt);
+      removeLockCache(BlockKey.of(loc));
+      cleanUpUserMaster(ownerUserId);
+      cleanUpWorldMaster(worldId);
+      return true;
+
+    } catch (SQLException e) {
+      FrameGuardUtility.logStackTrace(e);
+    } finally {
+      closeRs(rs);
+      closePrepStmt(prepStmt);
+    }
+    return false;
+  }
+
+  /**
    * Purge lock data.
    * @param String days
    */
@@ -594,10 +740,10 @@ public class FrameGuardDatabase {
     ResultSet rs = null;
     try {
         String strDate = "-__DAYS__ days";
-        strDate.replace("__DAYS__", days);
+        strDate = strDate.replace("__DAYS__", days);
         
         // Clean up
-        prepStmt = getCon().prepareStatement("SELECT id, world_id, user_id FROM lockdata WHERE created_at < datetime('now', ?)");
+        prepStmt = getCon().prepareStatement("SELECT id, world_id, user_id FROM lockdata WHERE created_at < datetime('now', 'localtime', ?)");
         prepStmt.setString(1, strDate);
         rs = prepStmt.executeQuery();
         Set<Integer> delLockIds = new HashSet<Integer>();
@@ -626,7 +772,12 @@ public class FrameGuardDatabase {
         for (Integer userId : delUserIds) {
           cleanUpUserMaster(userId);
         }
-        
+
+        // 消したロックをメモリにも反映する
+        if(!delLockIds.isEmpty()){
+          loadLockCache();
+        }
+
     } catch (SQLException e) {
       FrameGuardUtility.logStackTrace(e);
     } finally {
@@ -641,21 +792,12 @@ public class FrameGuardDatabase {
    * @param Entity Entity
    */
   public void informationLockData(Player player, Entity entity){
-    PreparedStatement prepStmt = null;
-    ResultSet rs = null;
-    try {
-      Integer lockedUserId = getLockedUserId(entity);
-      if(lockedUserId != null){
-        String playerName = getPlayerName(lockedUserId);
-        FrameGuardUtility.sendMessage(player, frameguard.getConfig().getString("message-lock-by-player").replace("__PLAYERNAME__", playerName));
-      } else {
-        FrameGuardUtility.sendMessage(player, frameguard.getConfig().getString("message-no-lock-information"));
-      }
-    } catch (Exception e) {
-      FrameGuardUtility.logStackTrace(e);
-    } finally {
-      closeRs(rs);
-      closePrepStmt(prepStmt);
+    // 他人が殴るたびに呼ばれるので、DB は読まずメモリの名前を使う
+    LockEntry entry = lockCache.get(BlockKey.of(entity.getLocation()));
+    if(entry == null){
+      FrameGuardUtility.sendMessage(player, frameguard.getConfig().getString("message-no-lock-information"));
+    } else if(entry.ownerName() != null){
+      FrameGuardUtility.sendMessage(player, frameguard.getConfig().getString("message-lock-by-player").replace("__PLAYERNAME__", entry.ownerName()));
     }
   }
   
@@ -665,35 +807,9 @@ public class FrameGuardDatabase {
    * @return boolean true:locked false:no lock
    */
   public boolean isLocked(Location loc){
-    PreparedStatement prepStmt = null;
-    ResultSet rs = null;
-    Boolean ret = false;
-    try {
-      Integer worldId = getWorldId(loc);
-      
-      if(worldId != null) {
-        prepStmt = getCon().prepareStatement("SELECT id FROM lockdata WHERE world_id=? and x=? and y=? and z=?");
-        prepStmt.setInt(1, worldId);
-        prepStmt.setInt(2, loc.getBlockX());
-        prepStmt.setInt(3, loc.getBlockY());
-        prepStmt.setInt(4, loc.getBlockZ());
-        rs = prepStmt.executeQuery();
-        while(rs.next()){
-          ret = true;
-        }
-        closeRs(rs);
-        closePrepStmt(prepStmt);
-        return ret;
-      }
-    } catch (SQLException e) {
-      FrameGuardUtility.logStackTrace(e);
-    } finally {
-      closeRs(rs);
-      closePrepStmt(prepStmt);
-    }
-    return ret;
+    return lockCache.containsKey(BlockKey.of(loc));
   }
-  
+
   /**
    * Check lock data of attached by location.
    * @param Player Player
@@ -701,35 +817,9 @@ public class FrameGuardDatabase {
    * @return boolean true:attached by lock false:no attached
    */
   public boolean isAttached(Location loc){
-    PreparedStatement prepStmt = null;
-    ResultSet rs = null;
-    Boolean ret = false;
-    try {
-      Integer worldId = getWorldId(loc);
-      
-      if(worldId != null) {
-        prepStmt = getCon().prepareStatement("SELECT id FROM lockdata WHERE world_id=? and attached_x=? and attached_y=? and attached_z=?");
-        prepStmt.setInt(1, worldId);
-        prepStmt.setInt(2, loc.getBlockX());
-        prepStmt.setInt(3, loc.getBlockY());
-        prepStmt.setInt(4, loc.getBlockZ());
-        rs = prepStmt.executeQuery();
-        while(rs.next()){
-          ret = true;
-        }
-        closeRs(rs);
-        closePrepStmt(prepStmt);
-        return ret;
-      }
-    } catch (SQLException e) {
-      FrameGuardUtility.logStackTrace(e);
-    } finally {
-      closeRs(rs);
-      closePrepStmt(prepStmt);
-    }
-    return ret;
+    return attachedCache.containsKey(BlockKey.of(loc));
   }
-  
+
   /**
    * Check lock data by location and player.
    * @param Location Location
@@ -737,106 +827,35 @@ public class FrameGuardDatabase {
    * @return boolean true:locked false:no locked or no owner
    */
   public boolean isLockedOwner(Location loc, Player owner){
-    PreparedStatement prepStmt = null;
-    ResultSet rs = null;
-    Boolean ret = false;
-    try {
-      Integer userId = getUserId(owner);
-      Integer worldId = getWorldId(loc);
-      
-      if(worldId != null && userId != null) {
-        prepStmt = getCon().prepareStatement("SELECT id FROM lockdata WHERE world_id=? and user_id =? and x=? and y=? and z=?");
-        prepStmt.setInt(1, worldId);
-        prepStmt.setInt(2, userId);
-        prepStmt.setInt(3, loc.getBlockX());
-        prepStmt.setInt(4, loc.getBlockY());
-        prepStmt.setInt(5, loc.getBlockZ());
-        rs = prepStmt.executeQuery();
-        while(rs.next()){
-          ret = true;
-        }
-        closeRs(rs);
-        closePrepStmt(prepStmt);
-      }
-    } catch (SQLException e) {
-      FrameGuardUtility.logStackTrace(e);
-    } finally {
-      closeRs(rs);
-      closePrepStmt(prepStmt);
-    }
-    return ret;
+    LockEntry entry = lockCache.get(BlockKey.of(loc));
+    return entry != null && owner.getUniqueId().toString().equals(entry.ownerUuid());
   }
-  
+
   /**
    * Get attached material.
    * @param Location Location
    * @return Material Attached material.
    */
   public Material getAttachedMaterial(Location loc){
-    PreparedStatement prepStmt = null;
-    ResultSet rs = null;
-    Material ret = null;
-    try {
-      Integer worldId = getWorldId(loc);
-      
-      if(worldId != null) {
-        prepStmt = getCon().prepareStatement("SELECT attached_material FROM lockdata WHERE world_id=? and x=? and y=? and z=?");
-        prepStmt.setInt(1, worldId);
-        prepStmt.setInt(2, loc.getBlockX());
-        prepStmt.setInt(3, loc.getBlockY());
-        prepStmt.setInt(4, loc.getBlockZ());
-        rs = prepStmt.executeQuery();
-        while(rs.next()){
-          ret = Material.getMaterial(rs.getString(1));
-        }
-        closeRs(rs);
-        closePrepStmt(prepStmt);
-        
-        return ret;
-      }
-    } catch (SQLException e) {
-      FrameGuardUtility.logStackTrace(e);
-    } finally {
-      closeRs(rs);
-      closePrepStmt(prepStmt);
+    LockEntry entry = lockCache.get(BlockKey.of(loc));
+    if(entry == null){
+      return null;
     }
-    return ret;
+    return Material.getMaterial(entry.attachedMaterial());
   }
-  
+
   /**
    * Get attached location.
    * @param Location Location
    * @return Location Attached location.
    */
   public Location getAttachedLocation(Location loc){
-    PreparedStatement prepStmt = null;
-    ResultSet rs = null;
-    Location ret = null;
-    try {
-      Integer worldId = getWorldId(loc);
-      
-      if(worldId != null) {
-        prepStmt = getCon().prepareStatement("SELECT attached_x,attached_y,attached_z FROM lockdata WHERE world_id=? and x=? and y=? and z=?");
-        prepStmt.setInt(1, worldId);
-        prepStmt.setInt(2, loc.getBlockX());
-        prepStmt.setInt(3, loc.getBlockY());
-        prepStmt.setInt(4, loc.getBlockZ());
-        rs = prepStmt.executeQuery();
-        while(rs.next()){
-          ret = new Location(loc.getWorld(),rs.getInt(1),rs.getInt(2), rs.getInt(3));
-        }
-        closeRs(rs);
-        closePrepStmt(prepStmt);
-        
-        return ret;
-      }
-    } catch (SQLException e) {
-      FrameGuardUtility.logStackTrace(e);
-    } finally {
-      closeRs(rs);
-      closePrepStmt(prepStmt);
+    LockEntry entry = lockCache.get(BlockKey.of(loc));
+    if(entry == null){
+      return null;
     }
-    return ret;
+    BlockKey attached = entry.attached();
+    return new Location(loc.getWorld(), attached.x(), attached.y(), attached.z());
   }
 
   /**
@@ -845,34 +864,11 @@ public class FrameGuardDatabase {
    * @return String blockface.
    */
   public String getBlockFace(Location loc){
-    PreparedStatement prepStmt = null;
-    ResultSet rs = null;
-    String ret = null;
-    try {
-      Integer worldId = getWorldId(loc);
-      
-      if(worldId != null) {
-        prepStmt = getCon().prepareStatement("SELECT block_face FROM lockdata WHERE world_id=? and x=? and y=? and z=?");
-        prepStmt.setInt(1, worldId);
-        prepStmt.setInt(2, loc.getBlockX());
-        prepStmt.setInt(3, loc.getBlockY());
-        prepStmt.setInt(4, loc.getBlockZ());
-        rs = prepStmt.executeQuery();
-        while(rs.next()){
-          ret = rs.getString(1);
-        }
-        closeRs(rs);
-        closePrepStmt(prepStmt);
-        
-        return ret;
-      }
-    } catch (SQLException e) {
-      FrameGuardUtility.logStackTrace(e);
-    } finally {
-      closeRs(rs);
-      closePrepStmt(prepStmt);
+    LockEntry entry = lockCache.get(BlockKey.of(loc));
+    if(entry == null){
+      return null;
     }
-    return ret;
+    return entry.blockFace();
   }
 
 }
