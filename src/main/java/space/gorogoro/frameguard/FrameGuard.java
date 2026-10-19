@@ -87,6 +87,8 @@ public class FrameGuard extends JavaPlugin{
         return fgcommand.fgenable(sender, args);
       }else if( command.getName().equals("fgdisable") && sender.isOp() ) {
         return fgcommand.fgdisable(sender, args);
+      }else if( command.getName().equals("fgcontinue") && sender.isOp() ) {
+        return fgcommand.fgcontinue(sender, args);
       }else {
         sender.sendMessage("You do not have permissions.");
       }

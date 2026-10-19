@@ -1,13 +1,21 @@
 package space.gorogoro.frameguard;
 
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Pattern;
+
+import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
+import org.bukkit.command.BlockCommandSender;
+import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Hanging;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.minecart.CommandMinecart;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
@@ -38,7 +46,9 @@ import org.bukkit.inventory.ItemStack;
 public class FrameGuardListener implements Listener{
   private FrameGuard frameguard;
   private boolean DEBUG;
-  
+  // /execute の中の kill(execute ... run kill ...)
+  private static final Pattern EXECUTE_RUN_KILL = Pattern.compile("(^|\\s)run\\s+(minecraft:)?kill(\\s|$)");
+
   /**
    * Constructor of FrameGuardListener.
    */
@@ -404,6 +414,118 @@ public class FrameGuardListener implements Listener{
     }
   }
   
+  /**
+   * On player command preprocess
+   * @param PlayerCommandPreprocessEvent PlayerCommandPreprocessEvent
+   */
+  @EventHandler(priority=EventPriority.HIGHEST, ignoreCancelled=true)
+  public void onPlayerCommandPreprocess(PlayerCommandPreprocessEvent event) {
+    if(confirmKill(event.getPlayer(), event.getMessage())){
+      event.setCancelled(true);
+    }
+  }
+
+  /**
+   * On server command
+   * @param ServerCommandEvent ServerCommandEvent
+   */
+  @EventHandler(priority=EventPriority.HIGHEST, ignoreCancelled=true)
+  public void onServerCommand(ServerCommandEvent event) {
+    confirmServerCommand(event);
+  }
+
+  /**
+   * On remote server command
+   * RCON のイベントは別の HandlerList を持つので、ServerCommandEvent とは別に受け取る
+   * @param RemoteServerCommandEvent RemoteServerCommandEvent
+   */
+  @EventHandler(priority=EventPriority.HIGHEST, ignoreCancelled=true)
+  public void onRemoteServerCommand(RemoteServerCommandEvent event) {
+    confirmServerCommand(event);
+  }
+
+  /**
+   * Ask for confirmation of the command by a non-player.
+   * @param ServerCommandEvent ServerCommandEvent
+   */
+  private void confirmServerCommand(ServerCommandEvent event) {
+    // コマンドブロックは確認に返事ができないので、そのまま実行させる
+    CommandSender sender = event.getSender();
+    if(sender instanceof BlockCommandSender || sender instanceof CommandMinecart){
+      return;
+    }
+    if(confirmKill(sender, event.getCommand())){
+      event.setCancelled(true);
+    }
+  }
+
+  /**
+   * Ask for confirmation if the kill command may remove locked wall hangings.
+   * @param CommandSender sender
+   * @param String commandLine Command line
+   * @return boolean true:Waiting for confirmation (cancel the command) false:Execute as it is
+   */
+  private boolean confirmKill(CommandSender sender, String commandLine) {
+    String line = commandLine.trim();
+    if(line.startsWith("/")){
+      line = line.substring(1);
+    }
+    int space = line.indexOf(' ');
+    String label = (space < 0 ? line : line.substring(0, space)).toLowerCase(Locale.ROOT);
+    String args = space < 0 ? "" : line.substring(space + 1).trim();
+
+    String message;
+    if(label.equals("kill") || label.equals("minecraft:kill")){
+      // 引数なしの kill は実行した人だけが対象
+      if(args.isEmpty() || !sender.hasPermission("minecraft.command.kill") || frameguard.getFgCommand().isContinuing()){
+        return false;
+      }
+      int count = countLockedHangings(sender, args);
+      if(count < 1){
+        return false;
+      }
+      message = frameguard.getConfig().getString("message-kill-confirm").replace("__COUNT__", String.valueOf(count));
+    }else if(label.equals("execute") || label.equals("minecraft:execute")){
+      // execute の中の kill は対象を調べられないので、常に確認する
+      if(!EXECUTE_RUN_KILL.matcher(args).find() || !sender.hasPermission("minecraft.command.execute") || frameguard.getFgCommand().isContinuing()){
+        return false;
+      }
+      message = frameguard.getConfig().getString("message-kill-confirm-execute");
+    }else{
+      return false;
+    }
+
+    if(DEBUG) {
+      frameguard.getLogger().info("Called: confirmKill " + line);
+    }
+    frameguard.getFgCommand().setPendingCommand(sender, line);
+    FrameGuardUtility.sendMessage(sender, message);
+    return true;
+  }
+
+  /**
+   * Count locked wall hangings selected by the selector.
+   * @param CommandSender sender
+   * @param String selector
+   * @return int Number of locked wall hangings
+   */
+  private int countLockedHangings(CommandSender sender, String selector) {
+    List<Entity> entities;
+    try {
+      entities = Bukkit.selectEntities(sender, selector);
+    } catch (IllegalArgumentException e) {
+      // 正しくないセレクターは、そのまま実行させてバニラのエラーを出す
+      return 0;
+    }
+    int count = 0;
+    for(Entity entity : entities){
+      if(FrameGuardUtility.isContinue(entity) && frameguard.getFgDatabase().isLocked(entity.getLocation())){
+        count++;
+      }
+    }
+    return count;
+  }
+
   /**
    * On player interact entity
    * @param PlayerInteractEntityEvent PlayerInteractEntityEvent

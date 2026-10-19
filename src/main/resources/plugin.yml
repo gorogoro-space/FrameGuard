@@ -28,3 +28,6 @@ commands:
   fgreload:
     description: reload FrameGuard
     usage: /<command> §7Reload FrameGuard
+  fgcontinue:
+    description: Continue the kill command that removes locked wall hangings
+    usage: /<command> §7Continue the kill command
