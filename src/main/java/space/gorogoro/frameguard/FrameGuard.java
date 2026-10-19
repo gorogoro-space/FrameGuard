@@ -12,9 +12,9 @@ import org.bukkit.plugin.java.JavaPlugin;
 /*
  * FrameGuard
  * @license    LGPLv3
- * @copyright  Copyright gorogoro.space 2017
+ * @copyright  Copyright gorogoro.space 2026
  * @author     kubotan
- * @see        <a href="http://blog.gorogoro.space">Kubotan's blog.</a>
+ * @see        <a href="https://github.com/gorogoro-space/FrameGuard">FrameGuard on GitHub</a>
  */
 public class FrameGuard extends JavaPlugin{
   private FrameGuardDatabase fgdatabase;

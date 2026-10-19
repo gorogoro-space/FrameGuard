@@ -3,7 +3,7 @@ version: '${version}'
 api-version: '1.21.11'
 description: FrameGuard plugin
 author: kubotan
-website: https://www.gorogoro.space/
+website: https://github.com/gorogoro-space/FrameGuard
 main: space.gorogoro.frameguard.FrameGuard
 
 commands:
