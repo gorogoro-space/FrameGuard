@@ -116,7 +116,9 @@ GitHub の自動 Watch 機能は 2025 年 5 月に廃止されたため、設定
 1. リポジトリのページ右上の **「Watch」** を押す
 2. **「Custom」** を選び、**Issues**、**Pull requests**、**Security alerts** にチェックを入れる
 
-あわせて、リポジトリの **Settings → Advanced Security** で次の 2 つを ON にすること。
+あわせて、リポジトリの **Settings → Advanced Security** で次の項目を ON にすること。
 
 - **Private vulnerability reporting**: 脆弱性を非公開で報告してもらえるようにする
 - **CodeQL analysis**: 「Set up」から **Default** を選び、コードの脆弱性を自動で検査する
+- **Secret Protection**(Secret scanning)と **Push protection**: トークンなどの秘密情報がコミットに含まれていないか検査し、含まれる push を止める
+- **Dependabot alerts**: 依存ライブラリの既知の脆弱性を知らせる(自作のリポジトリと、独自の変更を入れたフォークだけ。変更のないフォークは OFF のまま)
