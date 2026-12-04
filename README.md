@@ -114,4 +114,9 @@ IntelliJ IDEA 上で正しくプラグイン（JARファイル）を生成する
 GitHub の自動 Watch 機能は 2025 年 5 月に廃止されたため、設定しないと他の人が立てた issue や PR の通知が届かない。
 
 1. リポジトリのページ右上の **「Watch」** を押す
-2. **「Custom」** を選び、**Issues** と **Pull requests** にチェックを入れる
+2. **「Custom」** を選び、**Issues**、**Pull requests**、**Security alerts** にチェックを入れる
+
+あわせて、リポジトリの **Settings → Advanced Security** で次の 2 つを ON にすること。
+
+- **Private vulnerability reporting**: 脆弱性を非公開で報告してもらえるようにする
+- **CodeQL analysis**: 「Set up」から **Default** を選び、コードの脆弱性を自動で検査する
